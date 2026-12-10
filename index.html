@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay</title>
+<style>
+body{margin:0;background:#eef3fb;color:#14213d;font:16px/1.5 system-ui,sans-serif}
+main{max-width:430px;margin:auto;padding:16px}
+section{background:#fff;border:1px solid #d3ddee;border-radius:14px;padding:16px;margin-top:14px}
+h1{margin:0}h2{margin:0 0 10px;font-size:19px}
+button,.btn,select,input[type=file]{box-sizing:border-box;width:100%;padding:12px;margin-top:10px;border-radius:10px;border:1px solid #d3ddee;font:600 16px system-ui,sans-serif}
+button,.btn{display:block;background:#2347d9;color:#fff;text-align:center;text-decoration:none;cursor:pointer}
+button.alt{background:#fff;color:#14213d}
+button:disabled{opacity:.5}
+img,svg{width:100%;border-radius:10px;display:block}
+svg{border:1px solid #d3ddee}
+#msg{color:#b3261e;font-weight:600}
+.link{word-break:break-all;font-size:13px;color:#5a6785}
+</style>
+</head>
+<body>
+<main>
+<h1>Relay</h1>
+<p id="msg" role="alert"></p>
+<div id="app">Loading...</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script>
+const SUPABASE_URL="https://gfzqczkdirhdlczvkfkj.supabase.co";
+const SUPABASE_KEY="sb_publishable_Uv9xyuxm4fiNVRBcwJmKMg__l1pAfvZ";
+const CITIES=[["Hyderabad","IN",17.39,78.49],["Vijayawada","IN",16.51,80.65],["Visakhapatnam","IN",17.69,83.22],["Tirupati","IN",13.63,79.42],["Warangal","IN",17.97,79.59],["Bengaluru","IN",12.97,77.59],["Chennai","IN",13.08,80.27],["Mumbai","IN",19.08,72.88],["Delhi","IN",28.61,77.21],["Dubai","AE",25.2,55.27],["London","GB",51.51,-0.13],["New York","US",40.71,-74.01],["Singapore","SG",1.35,103.82],["Sydney","AU",-33.87,151.21],["Toronto","CA",43.65,-79.38]];
+
+const app=document.getElementById("app"),msg=document.getElementById("msg");
+let db,me,current;
+const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{v===null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}}};
+
+function el(tag,props={},...kids){const n=document.createElement(tag);Object.assign(n,props);n.append(...kids);return n}
+function card(title,...kids){const s=el("section",{},el("h2",{textContent:title}),...kids);app.append(s);return s}
+function button(text,onclick,cls){const b=el("button",{textContent:text,className:cls||""});b.onclick=async()=>{b.disabled=true;msg.textContent="";try{await onclick()}catch(e){msg.textContent=e.message||String(e)}b.disabled=false};return b}
+async function run(query){const{data,error}=await query;if(error)throw error;return data}
+
+async function start(){
+  const invite=new URLSearchParams(location.search).get("invite");
+  if(invite){store.set("invite",invite);history.replaceState(null,"",location.pathname)}
+  db=supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+  const{data}=await db.auth.getSession();
+  if(!data.session){
+    app.textContent="";
+    card(store.get("invite")?"Mee friend chain pampaaru!":"Daily photo chain",
+      el("p",{textContent:"Photo pettu, iddaru friends ki pass cheyyi."}),
+      button("Sign in with Google",()=>run(db.auth.signInWithOAuth({provider:"google",options:{redirectTo:location.origin+location.pathname}}))));
+    return;
+  }
+  me=data.session.user;
+  await run(db.from("profiles").upsert({id:me.id,display_name:me.user_metadata.full_name||"Friend"}));
+  const code=store.get("invite");
+  if(code){
+    const{data:chain,error}=await db.rpc("join_chain_with_invite",{p_invite_code:code});
+    if(error)msg.textContent=error.message;else current=chain;
+    store.set("invite",null);
+  }
+  await render();
+}
+
+async function render(){
+  const now=new Date(),today=new Date(now-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+  const prompt=(await run(db.from("prompts").select("*").lte("prompt_date",today).order("prompt_date",{ascending:false}).limit(1)))[0];
+  const mine=await run(db.from("chain_members").select("*, chains(prompt_id, prompts(title))").eq("user_id",me.id).order("joined_at",{ascending:false}));
+  const member=mine.find(m=>m.chain_id===current)||mine.find(m=>prompt&&m.chains.prompt_id===prompt.id)||mine[0];
+
+  let photos=[],stats=[];
+  if(member){
+    current=member.chain_id;
+    photos=await run(db.from("chain_photos").select("*").eq("chain_id",current).order("created_at"));
+    stats=await run(db.rpc("get_chain_map_stats",{p_chain_id:current}));
+    for(const p of photos){const{data}=await db.storage.from("relay-photos").createSignedUrl(p.storage_path,3600);p.url=data&&data.signedUrl}
+  }
+  app.textContent="";
+
+  if(!member||(prompt&&member.chains.prompt_id!==prompt.id)){
+    if(prompt)card(prompt.title,button("Kotha chain start cheyyi",async()=>{current=await run(db.rpc("create_chain",{p_prompt_id:prompt.id}));await render()}));
+    else card("Ee roju prompt ledu",el("p",{textContent:"prompts table lo add cheyyi."}));
+  }
+  if(member){
+    const own=photos.find(p=>p.user_id===me.id);
+    const parent=photos.find(p=>p.id===member.parent_photo_id);
+    const title=member.chains.prompts.title;
+    if(parent)card("Neeku pampina photo",...photoView(parent));
+    if(!own)uploadCard(member,title);
+    else{
+      card("Nee photo",...photoView(own));
+      const link=location.origin+location.pathname+"?invite="+member.invite_code;
+      const share="Relay chain: '"+title+"'. Nee photo add cheyyi: "+link;
+      card("Iddaru friends ki pass cheyyi",
+        el("a",{className:"btn",target:"_blank",rel:"noopener",href:"https://wa.me/?text="+encodeURIComponent(share),textContent:"WhatsApp lo pampu"}),
+        button("Link copy cheyyi",()=>navigator.clipboard.writeText(link),"alt"),
+        el("p",{className:"link",textContent:link}));
+    }
+    photos.filter(p=>p!==own&&p!==parent).forEach(p=>card("Reply vachina photo",...photoView(p)));
+    mapCard(stats);
+  }
+  app.append(button("Refresh",render,"alt"),button("Sign out",async()=>{await db.auth.signOut();location.reload()},"alt"));
+}
+
+function photoView(p){
+  const out=[el("img",{src:p.url||"",alt:"Chain photo"})];
+  if(p.city_name)out.push(el("p",{textContent:p.city_name}));
+  if(p.user_id===me.id)out.push(button("Naa photo delete cheyyi",async()=>{
+    if(!confirm("Delete cheyyala?"))return;
+    await run(db.storage.from("relay-photos").remove([p.storage_path]));
+    await run(db.from("chain_photos").delete().eq("id",p.id));
+    await render()},"alt"));
+  else out.push(
+    button("Report",async()=>{const reason=prompt("Enduku report chesthunnav?");if(!reason)return;await run(db.from("reports").insert({reporter_id:me.id,photo_id:p.id,reason}));msg.textContent="Report pampincham."},"alt"),
+    button("Block",async()=>{if(!confirm("Ee user ni block cheyyala?"))return;await run(db.from("blocks").insert({blocker_id:me.id,blocked_id:p.user_id}));await render()},"alt"));
+  return out;
+}
+
+function uploadCard(member,title){
+  const file=el("input",{type:"file",accept:"image/*"});
+  const city=el("select",{},el("option",{value:"",textContent:"City cheppanu (optional)"}),...CITIES.map((c,i)=>el("option",{value:i,textContent:c[0]})));
+  card(title,file,city,button("Photo add cheyyi",async()=>{
+    if(!file.files[0])throw new Error("Mundu photo select cheyyi");
+    const blob=await shrink(file.files[0]);
+    const path=me.id+"/"+member.chain_id+".jpg",bucket=db.storage.from("relay-photos");
+    await bucket.remove([path]);
+    await run(bucket.upload(path,blob,{contentType:"image/jpeg"}));
+    const c=city.value===""?null:CITIES[city.value];
+    const{error}=await db.from("chain_photos").insert({chain_id:member.chain_id,user_id:me.id,parent_photo_id:member.parent_photo_id,storage_path:path,city_name:c&&c[0],country_code:c&&c[1],lat:c&&c[2],lng:c&&c[3]});
+    if(error){await bucket.remove([path]);throw error}
+    await render();
+  }));
+}
+
+// Redrawing on a canvas removes EXIF data such as GPS location
+async function shrink(f){
+  const url=URL.createObjectURL(f),img=new Image();img.src=url;await img.decode();
+  const k=Math.min(1,1280/Math.max(img.width,img.height));
+  const c=el("canvas",{width:Math.round(img.width*k),height:Math.round(img.height*k)});
+  c.getContext("2d").drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(url);
+  return new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(new Error("Photo chadavaleka poyam")),"image/jpeg",0.8));
+}
+
+function mapCard(stats){
+  const NS="http://www.w3.org/2000/svg",svg=document.createElementNS(NS,"svg");
+  svg.setAttribute("viewBox","0 0 360 180");
+  const add=(tag,a)=>{const n=document.createElementNS(NS,tag);for(const k in a)n.setAttribute(k,a[k]);svg.append(n)};
+  for(let x=0;x<=360;x+=30)add("line",{x1:x,y1:0,x2:x,y2:180,stroke:"#d3ddee"});
+  for(let y=0;y<=180;y+=30)add("line",{x1:0,y1:y,x2:360,y2:y,stroke:"#d3ddee"});
+  stats.forEach(s=>add("circle",{cx:s.lng+180,cy:90-s.lat,r:4,fill:"#e0457b"}));
+  card("Chain map",svg,el("p",{textContent:stats.length?stats.map(s=>s.city_name+" ("+s.people_count+")").join(", ")+". Countries: "+stats[0].countries_count:"Inka city evaru add cheyaledu."}));
+}
+
+start().catch(e=>{app.textContent="";msg.textContent=e.message||String(e)});
+</script>
+</body>
+</html>
